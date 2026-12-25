@@ -24,11 +24,13 @@ const buf = readFileSync(inDir + "/" + name);
 // Measured locally on 4 MB synthetic mixes plus the 2.8 MB practice
 // file, the adaptive choice beat either pass alone by about 8%.
 const n = buf.length;
-let w = 0;
 
-function dense(): void {
+function dense(): number {
   // While-loop with post-increment read measured ~8% faster than the
   // equivalent for-loop on the practice file and dense synthetic mixes.
+  // w stays a local (returned at the end) rather than a module-level
+  // captured variable: the hot loop writes it for nearly every byte.
+  let w = 0;
   let state = 0;
   let i = 0;
   while (i < n) {
@@ -53,9 +55,11 @@ function dense(): void {
       buf[w++] = b;
     }
   }
+  return w;
 }
 
-function sparse(): void {
+function sparse(): number {
+  let w = 0;
   let state = 0;
   let i = 0;
   while (i < n) {
@@ -98,6 +102,7 @@ function sparse(): void {
     w += j - i;
     i = j;
   }
+  return w;
 }
 
 // Count "bad" blank runs (tab, run of 2+, or at a line edge) in a
@@ -108,27 +113,33 @@ if (n >= 262144) {
   const sample = Math.min(n, 65536);
   let bad = 0;
   let state = 0;
+  let prevBlank = false;
   for (let i = 0; i < sample; i++) {
     const b = buf[i];
     if (b === 32 || b === 9) {
-      const prev = i === 0 ? 10 : buf[i - 1];
-      if (prev !== 32 && prev !== 9) {
+      if (!prevBlank) {
         if (state !== 1 || b === 9) {
           bad++;
         } else {
           const d = i + 1 < n ? buf[i + 1] : 10;
           if (d === 32 || d === 9 || d === 10) bad++;
         }
+        // bad only grows, so once it reaches the sparse threshold
+        // the verdict is dense; stop sampling instead of scanning
+        // the rest of the 64 KiB for nothing.
+        if (bad * 24 >= sample) break;
       }
+      prevBlank = true;
     } else if (b === 10) {
       state = 0;
+      prevBlank = false;
     } else {
       state = 1;
+      prevBlank = false;
     }
   }
   sparseWins = bad * 24 < sample;
 }
-if (sparseWins) sparse();
-else dense();
+const w = sparseWins ? sparse() : dense();
 
 writeFileSync(outDir + "/" + name.replace(/\.in$/, ".out"), buf.subarray(0, w));
